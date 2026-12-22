@@ -1,83 +1,103 @@
 # Práctica 2 — Orquestación de servicios REST con BPMN 2.0 y Flowable
 
-Máster en Desarrollo de Software · DSS · Curso 2026/27
+**Máster en Desarrollo de Software (DSS) · Curso 2026/27**
 
-## 1. Qué contiene este proyecto
+Aplicación Spring Boot que orquesta servicios REST mediante procesos **BPMN 2.0**
+ejecutados por **Flowable**. Incluye dos procesos ejecutables:
 
-Proyecto Maven de partida (**no es la solución**): Spring Boot 3.4.5, Flowable 7.2.0, Java 21 y H2 en memoria. Incluye API de reservas simuladas, endpoints REST de empleados y aerolíneas, tres delegados iniciales (`checkEmployee`, `rejectEmployee`, `quoteIberia`), un proceso BPMN inicial con **BPMN DI** (editable visualmente) y cuatro peticiones JSON de ejemplo.
+- **`flightBooking`** — reserva de vuelos. Comprueba la autorización del empleado y,
+  si procede, pide cotización a Iberia y Vueling con una apertura paralela, eligiendo
+  la oferta válida más barata y tolerando el fallo HTTP de una aerolínea.
+- **`priceNegotiation`** — regateo de precios. Negociación por rondas entre comprador y
+  vendedor hasta alcanzar un acuerdo, agotar las rondas o estancarse el precio.
 
-## 2. Requisitos y puesta en marcha
+## Requisitos
 
-- JDK 21, Maven 3.9+ y acceso a Internet para resolver dependencias.
-- STS 5.x o IDE compatible; puerto 8080 disponible.
-- Descomprimir el ZIP y abrir en STS: **File > Import > Maven > Existing Maven Projects**.
-- Ejecutar `es.ugr.dss.flight.FlightApplication` o `mvn spring-boot:run` desde la raíz.
+- Java 21
+- Maven 3.9+
+- Puerto 8080 libre
 
-## 3. Comprobación del punto de partida
+## Arranque
 
-Enviar `POST http://localhost:8080/api/bookings`, cabecera `Content-Type: application/json` y cuerpo de `requests/authorized.json`:
-
-```json
-{"employeeId":"EMP001","destination":"AMS","departureDate":"2026-11-10","returnDate":"2026-11-14"}
+```bash
+mvn spring-boot:run
 ```
 
-El starter **solo consulta Iberia**: para este caso, su cotización simulada es **300 EUR**. No esperar todavía Vueling ni la selección de la oferta más barata. También se incluyen `rejected.json`, `no-offer.json` y `outage.json`.
+(o ejecutar `es.ugr.dss.flight.FlightApplication` como *Spring Boot App*). Ejemplo de petición:
 
-## 4. Edición visual del BPMN
-
-1. Abrir https://demo.bpmn.io/ y elegir **Open Diagram**.
-2. Cargar `src/main/resources/processes/flight-booking.bpmn20.xml`. Ya incluye información gráfica BPMN DI; no hay que convertir el archivo.
-3. Mantener `start -> checkEmployee -> auth`, con rechazo `reject -> end` por la rama predeterminada.
-4. En la rama autorizada (`${authorized}`), añadir una pasarela paralela de división (`parallelSplit`), dos tareas de servicio (`quoteIberia` y `quoteVueling`), una pasarela paralela de unión (`parallelJoin`) y `chooseOffer -> end`.
-5. Descargar el BPMN y sustituir el archivo del proyecto. **Comprobar el XML exportado antes de ejecutarlo.**
-
-El editor bpmn.io es genérico y puede no permitir editar atributos propios de Flowable. Las tareas deben conservar/recibir los siguientes atributos:
-
-```xml
-flowable:delegateExpression="${checkEmployee}"
-flowable:delegateExpression="${rejectEmployee}"
-flowable:delegateExpression="${quoteIberia}"
-flowable:delegateExpression="${quoteVueling}"
-flowable:delegateExpression="${chooseOffer}"
+```bash
+curl -i -X POST http://localhost:8080/api/bookings \
+  -H "Content-Type: application/json" \
+  --data-binary @requests/authorized.json
 ```
 
-Estos atributos se escriben **dentro de la etiqueta de cada `serviceTask` correspondiente**, no como elementos XML independientes. Mantener `xmlns:flowable`, `process id="flightBooking"`, la condición `${authorized}` y el flujo `default` de `auth`. Los IDs BPMN deben ser únicos. No unir la rama de rechazo con `parallelJoin`.
+## Pruebas
 
-## 5. Desarrollo Java
+```bash
+mvn test
+```
 
-El archivo `WorkflowDelegates.java` contiene las implementaciones iniciales. Se deben:
+Detén la aplicación antes de ejecutarlas: las pruebas de integración usan `DEFINED_PORT`
+y levantan su propio servidor en el 8080.
 
-- Adaptar `QuoteIberia` para almacenar su oferta **sin fijar el resultado definitivo**.
-- Implementar `QuoteVueling` como `JavaDelegate` con `@Component("quoteVueling")` y consulta mediante `HttpPartners.quote("VUELING", ...)`.
-- Implementar `ChooseOffer` con `@Component("chooseOffer")`, comparar ofertas válidas y actualizar las variables `status`, `selectedAirline`, `totalPrice` y `detail`.
-- Gestionar ausencia de ofertas y fallo HTTP de una aerolínea sin perder la oferta válida de la otra.
-- Mantener `travelClass`, fijada en `CheckEmployee`.
+## Ejercicio 1 — reserva de vuelos
 
-**Advertencia sobre concurrencia:** las pasarelas paralelas BPMN representan dos ramas lógicas, pero en esta configuración síncrona no garantizan llamadas HTTP simultáneas.
+Tarifa `(base + recargo) × factor` · bases AMS=250, FCO=180, resto=120 · recargos IBERIA=50,
+VUELING=25 · factor BUSINESS=2, ECONOMY=1.
 
-## 6. Servicios simulados
+| Petición          | Empleado / Destino | Resultado esperado                 |
+| ----------------- | ------------------ | ---------------------------------- |
+| `authorized.json` | EMP001 / AMS       | QUOTED · VUELING · 275 €            |
+| `rejected.json`   | EMP999 / AMS       | REJECTED (sin cotizaciones)         |
+| `no-offer.json`   | EMP001 / NONE      | NO_OFFER (sin aerolínea ni precio)  |
+| `outage.json`     | EMP001 / FAIL      | QUOTED · IBERIA · 170 €             |
+| —                 | EMP002 / AMS       | QUOTED · VUELING · 550 €            |
 
-- `GET /mock/employees/EMP001`: autorizado, ECONOMY.
-- `GET /mock/employees/EMP002`: autorizado, BUSINESS.
-- `GET /mock/employees/EMP999`: no autorizado.
-- `GET /mock/airlines/{airline}/quote?destination=AMS&travelClass=ECONOMY&departureDate=2026-11-10&returnDate=2026-11-14` (IBERIA o VUELING).
-- Destino `NONE`: ninguna aerolínea ofrece vuelo.
-- Destino `FAIL`: VUELING devuelve HTTP 503; IBERIA sigue disponible.
+## Ejercicio 2 — regateo de precios
 
-## 7. Casos de aceptación
+Catálogo (importes en céntimos):
 
-| Caso | Archivo | Resultado esperado tras completar la práctica |
-| --- | --- | --- |
-| Autorizado | `authorized.json` | QUOTED, VUELING, 275 EUR |
-| Rechazado | `rejected.json` | REJECTED, sin cotizaciones |
-| Sin ofertas | `no-offer.json` | NO_OFFER, sin aerolínea seleccionada |
-| Fallo Vueling | `outage.json` | QUOTED, IBERIA, 170 EUR (destino FAIL) |
-| Fechas inválidas | Modificar fechas | HTTP 400 |
+| Producto | Stock | P0     | Pmin   |
+| -------- | ----- | ------ | ------ |
+| CAMISA   | 10    | 10000  | 6000   |
+| TRAJE    | 3     | 20000  | 16000  |
+| ZAPATOS  | 0     | 8000   | 5000   |
 
-El proyecto contiene una prueba JUnit inicial; ampliar la cobertura para las nuevas funcionalidades. Los valores son simulados y no representan precios reales.
+Casos de aceptación (producto; presupuesto; maxRondas → resultado):
 
-## 8. Entrega
+| Entrada            | Resultado                               |
+| ------------------ | --------------------------------------- |
+| CAMISA; 10000; 6   | ACUERDO; 6561; 5 rondas                 |
+| CAMISA; 7000; 4    | SIN_ACUERDO; 7290; 4; MAX_RONDAS        |
+| CAMISA; 6000; 10   | ACUERDO; 6000; 6 rondas                 |
+| TRAJE; 20000; 10   | SIN_ACUERDO; 16000; 4; PRECIO_ESTANCADO |
+| ZAPATOS; 10000; 6  | ERROR; SIN_EXISTENCIAS; 0 evaluaciones  |
+| LIBRO; 10000; 6    | ERROR; PRODUCTO_DESCONOCIDO             |
+| CAMISA; 7000; 11   | ERROR; ENTRADA_INVALIDA                 |
 
-Seguir el guion PDF publicado en PRADO. Entregar código fuente Maven y BPMN exportado con BPMN DI, captura del diagrama final y evidencias de los casos de aceptación. No incluir `target/` ni archivos compilados.
+El regateo se inicia desde `NegotiationIntegrationTest` con `RuntimeService` y se consulta
+el historial al finalizar.
 
-**Uso didáctico exclusivamente:** no se realizan reservas reales; los servicios simulados comparten la misma JVM y H2 es temporal. No publicar esta aplicación en Internet.
+## Estructura
+
+```
+src/main/java/es/ugr/dss/flight/
+  FlightApplication · Models · BookingController · ProvidersController · HttpPartners · WorkflowDelegates
+  negotiation/  NegotiationServices · NegotiationDelegates
+src/main/resources/
+  application.properties
+  processes/  flight-booking.bpmn20.xml · price-negotiation.bpmn20.xml
+src/test/java/es/ugr/dss/flight/
+  FlightIntegrationTest · ChooseOfferUnitTest
+  negotiation/  NegotiationServicesUnitTest · NegotiationIntegrationTest
+requests/  authorized.json · rejected.json · no-offer.json · outage.json
+```
+
+## Versiones
+
+Java 21 · Spring Boot 3.4.5 · Flowable 7.2.0 · H2 (base de datos en memoria) · Maven 3.9+
+
+## Documentación
+
+La memoria (arquitectura, variables, sincronización, terminación del bucle, manejo de
+errores de negocio y los diagramas BPMN) se entrega como documento aparte.
